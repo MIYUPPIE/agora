@@ -27,6 +27,16 @@ defmodule Agora.PostsTest do
       assert %{body: ["can't be blank"]} = errors_on(changeset)
     end
 
+    test "also fans out to the author's own feed, so a new post appears live without a reload" do
+      author = user_fixture()
+      Phoenix.PubSub.subscribe(Agora.PubSub, "feed:#{author.id}")
+
+      assert {:ok, post} = Posts.create_tiding(author.id, %{"body" => "talking to myself"})
+
+      assert_receive {:new_post, post_id}
+      assert post_id == post.id
+    end
+
     test "does not broadcast to people who don't cling to the author" do
       author = user_fixture()
       stranger = user_fixture()
@@ -109,7 +119,7 @@ defmodule Agora.PostsTest do
       assert Enum.map(Posts.list_for_user(alice.id), & &1.id) == [newer.id, older.id]
     end
 
-    test "list_feed_for returns posts only from people the viewer clings to" do
+    test "list_feed_for returns posts only from people the viewer clings to, not strangers" do
       viewer = user_fixture()
       clinged = user_fixture()
       stranger = user_fixture()
@@ -117,6 +127,37 @@ defmodule Agora.PostsTest do
 
       {:ok, post} = Posts.create_tiding(clinged.id, %{"body" => "from clinged"})
       {:ok, _} = Posts.create_tiding(stranger.id, %{"body" => "from stranger"})
+
+      ids = Posts.list_feed_for(viewer.id) |> Enum.map(& &1.id)
+      assert ids == [post.id]
+    end
+
+    test "list_feed_for includes the viewer's own posts alongside people they cling to" do
+      viewer = user_fixture()
+      clinged = user_fixture()
+      stranger = user_fixture()
+      {:ok, _} = Social.cling(viewer.id, clinged.id)
+
+      {:ok, own_post} = Posts.create_tiding(viewer.id, %{"body" => "my own tiding"})
+      {:ok, clinged_post} = Posts.create_tiding(clinged.id, %{"body" => "from clinged"})
+      {:ok, _} = Posts.create_tiding(stranger.id, %{"body" => "from stranger"})
+
+      ids = Posts.list_feed_for(viewer.id) |> Enum.map(& &1.id)
+      assert Enum.sort(ids) == Enum.sort([own_post.id, clinged_post.id])
+    end
+
+    test "list_feed_for shows the viewer's own posts even when they cling to no one" do
+      viewer = user_fixture()
+      {:ok, post} = Posts.create_tiding(viewer.id, %{"body" => "just me"})
+
+      assert [only] = Posts.list_feed_for(viewer.id)
+      assert only.id == post.id
+    end
+
+    test "list_feed_for falls back to recent platform-wide posts when the viewer has neither clings nor posts of their own" do
+      viewer = user_fixture()
+      stranger = user_fixture()
+      {:ok, post} = Posts.create_tiding(stranger.id, %{"body" => "discover me"})
 
       assert [only] = Posts.list_feed_for(viewer.id)
       assert only.id == post.id

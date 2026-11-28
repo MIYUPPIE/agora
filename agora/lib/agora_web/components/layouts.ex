@@ -27,7 +27,7 @@ defmodule AgoraWeb.Layouts do
     <div class="min-h-screen mesh-bg flex flex-col font-sans">
       <!-- Top Navigation Header -->
       <header class="sticky top-0 z-30 bg-base-100/80 backdrop-blur-xl border-b border-base-content/[0.06] px-4 sm:px-6 lg:px-8 py-3 transition-all">
-        <div class="mx-auto max-w-5xl flex items-center justify-between gap-4">
+        <div class="mx-auto max-w-m5xl flex items-center justify-between gap-4">
           <!-- Logo & Brand -->
           <div class="flex items-center gap-4 sm:gap-6">
             <.link navigate={~p"/"} class="shrink-0">

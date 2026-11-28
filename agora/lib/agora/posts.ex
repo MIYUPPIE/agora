@@ -86,15 +86,18 @@ defmodule Agora.Posts do
   end
 
   defp after_create({:ok, post} = result) do
-    fan_out_to_clingers(post)
+    fan_out_to_feed(post)
     result
   end
 
   defp after_create(error), do: error
 
-  defp fan_out_to_clingers(post) do
-    for clinger_id <- Social.clinger_ids(post.user_id) do
-      Phoenix.PubSub.broadcast(Agora.PubSub, "feed:#{clinger_id}", {:new_post, post.id})
+  # Every clinger's own feed (fan-out-on-write, see moduledoc) plus the
+  # author's own — posting something shows up in your own feed live, the
+  # same way it will on next load via list_feed_for/2 below.
+  defp fan_out_to_feed(post) do
+    for id <- [post.user_id | Social.clinger_ids(post.user_id)] do
+      Phoenix.PubSub.broadcast(Agora.PubSub, "feed:#{id}", {:new_post, post.id})
     end
   end
 
@@ -122,7 +125,11 @@ defmodule Agora.Posts do
     |> Repo.all()
   end
 
-  @doc "Posts from everyone `user_id` clings to (or recent public posts if nil/empty), newest first — the main feed."
+  @doc """
+  Posts from `user_id` and everyone they cling to (or recent public
+  posts if nil, or if `user_id` neither clings to anyone nor has posted
+  anything themselves), newest first — the main feed.
+  """
   def list_feed_for(user_id, opts \\ [])
 
   def list_feed_for(nil, opts) do
@@ -137,11 +144,11 @@ defmodule Agora.Posts do
 
   def list_feed_for(user_id, opts) do
     limit = Keyword.get(opts, :limit, 50)
-    clinged_ids = Social.clinged_ids(user_id)
+    ids = [user_id | Social.clinged_ids(user_id)]
 
     posts =
       Post
-      |> where([p], p.user_id in ^clinged_ids)
+      |> where([p], p.user_id in ^ids)
       |> order_by(desc: :inserted_at, desc: :id)
       |> limit(^limit)
       |> preload([:media, user: :profile])

@@ -28,12 +28,13 @@ import {HlsPlayer} from "./hooks/hls_player"
 import {BrowserBroadcast} from "./hooks/browser_broadcast"
 import {Tilt} from "./hooks/tilt"
 import {CopyToClipboard} from "./hooks/copy_to_clipboard"
+import {ElapsedTimer} from "./hooks/elapsed_timer"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, HlsPlayer, BrowserBroadcast, Tilt, CopyToClipboard},
+  hooks: {...colocatedHooks, HlsPlayer, BrowserBroadcast, Tilt, CopyToClipboard, ElapsedTimer},
 })
 
 // Show progress bar on live navigation and form submits

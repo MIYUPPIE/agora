@@ -46,6 +46,36 @@ defmodule AgoraWeb.GatheringLive.NewTest do
              subscribe_and_join(socket, BroadcastChannel, "broadcast:#{gathering.id}", %{})
   end
 
+  test "the browser-broadcast panel offers an audio input device picker", %{conn: conn} do
+    user = user_fixture()
+    {:ok, lv, _html} = live(log_in_user(conn, user), ~p"/gatherings/new")
+
+    html = lv |> form("form", gathering: %{title: "Sunday service"}) |> render_submit()
+
+    assert has_element?(lv, "#browser-broadcast select[data-role='device-select']")
+    assert html =~ "Audio Input Device"
+    assert html =~ "even mid-broadcast, without dropping the stream"
+  end
+
+  test "Go Live is a two-tab card — This Device and External Encoder both present in one card",
+       %{conn: conn} do
+    user = user_fixture()
+    {:ok, lv, _html} = live(log_in_user(conn, user), ~p"/gatherings/new")
+
+    html = lv |> form("form", gathering: %{title: "Sunday service"}) |> render_submit()
+
+    assert has_element?(lv, ".tabs.tabs-lift")
+    assert has_element?(lv, "input.tab[aria-label='This Device'][checked]")
+    assert has_element?(lv, "input.tab[aria-label='External Encoder']")
+
+    # Both tabs' content render in the DOM regardless of which is active
+    # (pure-CSS radio tabs) — the browser-mic panel and the OBS fields
+    # both need to actually be there, not just their tab headers.
+    assert has_element?(lv, "#browser-broadcast")
+    assert html =~ "Browser Microphone Studio"
+    assert html =~ "Use External Encoder (OBS / Streamlabs RTMP)"
+  end
+
   test "shows a live banner in place (with a new-tab listener link) instead of navigating away",
        %{conn: conn} do
     user = user_fixture()
@@ -413,6 +443,97 @@ defmodule AgoraWeb.GatheringLive.NewTest do
       # The Server field on its own must never carry the stream key —
       # that's exactly the value that, pasted alone, reproduces the bug.
       refute Gatherings.server_url() =~ gathering.stream_key
+    end
+  end
+
+  describe "the broadcaster's live listener count" do
+    test "shows 0 while waiting, then the real count once listeners join and leave", %{
+      conn: conn
+    } do
+      broadcaster = user_fixture()
+      listener = user_fixture()
+
+      {:ok, studio_lv, _html} = live(log_in_user(conn, broadcaster), ~p"/gatherings/new")
+      html = studio_lv |> form("form", gathering: %{title: "Sunday service"}) |> render_submit()
+      assert html =~ "rtmp://"
+
+      gathering = hd(Agora.Repo.all(Agora.Gatherings.Gathering))
+      Gatherings.mark_live!(gathering.id)
+
+      Phoenix.PubSub.broadcast(
+        Agora.PubSub,
+        "gathering:#{gathering.id}",
+        {:gathering_live, gathering.id}
+      )
+
+      assert render(studio_lv) =~ "0 listeners"
+
+      {:ok, listener_lv, _html} =
+        live(log_in_user(build_conn(), listener), ~p"/gatherings/#{gathering.id}")
+
+      # presence_diff is async across processes; give it a moment to land.
+      Process.sleep(50)
+      html = render(studio_lv)
+      assert html =~ "1 listener"
+      refute html =~ "1 listeners"
+
+      GenServer.stop(listener_lv.pid)
+      Process.sleep(50)
+      assert render(studio_lv) =~ "0 listeners"
+    end
+
+    test "resuming into a Gathering with an already-connected listener shows the real count immediately",
+         %{conn: conn} do
+      user = user_fixture()
+      conn = log_in_user(conn, user)
+
+      {:ok, lv, _html} = live(conn, ~p"/gatherings/new")
+      lv |> form("form", gathering: %{title: "Sunday service"}) |> render_submit()
+      gathering = hd(Agora.Repo.all(Agora.Gatherings.Gathering))
+      Gatherings.mark_live!(gathering.id)
+
+      other_listener = user_fixture()
+
+      {:ok, _listener_lv, _html} =
+        live(log_in_user(build_conn(), other_listener), ~p"/gatherings/#{gathering.id}")
+
+      Process.sleep(50)
+
+      {:ok, _resumed_lv, html} = live(build_conn() |> log_in_user(user), ~p"/gatherings/new")
+
+      assert html =~ "1 listener"
+    end
+  end
+
+  describe "the broadcaster's elapsed-time display" do
+    test "renders wired to the Gathering's real started_at once live", %{conn: conn} do
+      user = user_fixture()
+      {:ok, lv, _html} = live(log_in_user(conn, user), ~p"/gatherings/new")
+      lv |> form("form", gathering: %{title: "Sunday service"}) |> render_submit()
+
+      gathering = hd(Agora.Repo.all(Agora.Gatherings.Gathering))
+      Gatherings.mark_live!(gathering.id)
+
+      Phoenix.PubSub.broadcast(
+        Agora.PubSub,
+        "gathering:#{gathering.id}",
+        {:gathering_live, gathering.id}
+      )
+
+      html = render(lv)
+      assert html =~ ~s(id="elapsed-timer")
+      assert html =~ ~s(phx-hook="ElapsedTimer")
+
+      started_at_ms = Gatherings.get!(gathering.id).started_at |> DateTime.to_unix(:millisecond)
+      assert html =~ ~s(data-started-at="#{started_at_ms}")
+    end
+
+    test "does not render before the Gathering is live", %{conn: conn} do
+      user = user_fixture()
+      {:ok, lv, _html} = live(log_in_user(conn, user), ~p"/gatherings/new")
+      html = lv |> form("form", gathering: %{title: "Sunday service"}) |> render_submit()
+
+      refute html =~ ~s(phx-hook="ElapsedTimer")
     end
   end
 

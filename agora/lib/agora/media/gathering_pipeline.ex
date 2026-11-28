@@ -62,6 +62,30 @@ defmodule Agora.Media.GatheringPipeline do
   def via_tuple(gathering_id),
     do: {:via, Registry, {Agora.Media.GatheringRegistry, gathering_id}}
 
+  @doc """
+  Manually ends `gathering_id`'s Gathering — the broadcaster's "End
+  Gathering" button on `AgoraWeb.GatheringLive.New`.
+
+  Works no matter how they connected: OBS/RTMP directly, or the
+  browser-mic bridge, which loops back into this same pipeline (see
+  moduledoc). If a pipeline is actually running, asks it to end itself
+  exactly as it would on a natural RTMP disconnect (`handle_call/3`
+  below) — which also tears down the RTMP source, so OBS sees the
+  connection drop rather than silently streaming into a Gathering the
+  DB already considers over. If no pipeline is running (it never
+  connected, or already ended on its own), flips the row directly —
+  nothing left to tear down.
+  """
+  @spec stop(Ecto.UUID.t()) :: :ok
+  def stop(gathering_id) do
+    case Registry.lookup(Agora.Media.GatheringRegistry, gathering_id) do
+      [{pid, _}] -> Membrane.Pipeline.call(pid, :stop_broadcast)
+      [] -> end_gathering_once(gathering_id)
+    end
+
+    :ok
+  end
+
   # ── Pipeline ──────────────────────────────────────────────────────────
 
   @impl true
@@ -150,6 +174,13 @@ defmodule Agora.Media.GatheringPipeline do
     {[notify_child: {:transcriber, {:set_enabled, enabled?}}, reply: :ok], state}
   end
 
+  # The broadcaster manually ended the Gathering — see stop/1 above.
+  @impl true
+  def handle_call(:stop_broadcast, _ctx, state) do
+    end_gathering_once(state.gathering_id)
+    {[terminate: :normal, reply: :ok], state}
+  end
+
   # Broadcaster disconnected / ended the Gathering.
   #
   # NOTE: `:hls` is a Bin (SinkBin), not a plain element — `Membrane.Bin`
@@ -162,22 +193,33 @@ defmodule Agora.Media.GatheringPipeline do
   # own end-of-stream callback for `:hls` never fired at all; this did.
   @impl true
   def handle_child_notification(:end_of_stream, :hls, _ctx, state) do
-    Agora.Gatherings.mark_ended!(state.gathering_id)
-
-    Phoenix.PubSub.broadcast(
-      Agora.PubSub,
-      "gathering:#{state.gathering_id}",
-      {:gathering_ended, state.gathering_id}
-    )
-
-    # Archive job: uploads the full segment set to R2 and creates the
-    # replay Post on the broadcaster's profile.
-    %{gathering_id: state.gathering_id}
-    |> Agora.Workers.ArchiveGathering.new()
-    |> Oban.insert()
-
+    end_gathering_once(state.gathering_id)
     {[terminate: :normal], state}
   end
 
   def handle_child_notification(_notification, _child, _ctx, state), do: {[], state}
+
+  # Shared by the natural end-of-stream path and the manual stop/1 path
+  # (both the in-process handle_call/3 above and stop/1's own no-pipeline
+  # fallback) — guarded on current status so whichever of a natural RTMP
+  # disconnect and a manual "End Gathering" click wins the race, the
+  # loser is a no-op rather than a duplicate archive job (which would
+  # otherwise publish two replay Posts for the same Gathering).
+  defp end_gathering_once(gathering_id) do
+    if Agora.Gatherings.get!(gathering_id).status != :ended do
+      Agora.Gatherings.mark_ended!(gathering_id)
+
+      Phoenix.PubSub.broadcast(
+        Agora.PubSub,
+        "gathering:#{gathering_id}",
+        {:gathering_ended, gathering_id}
+      )
+
+      # Archive job: uploads the full segment set to R2 and creates the
+      # replay Post on the broadcaster's profile.
+      %{gathering_id: gathering_id}
+      |> Agora.Workers.ArchiveGathering.new()
+      |> Oban.insert()
+    end
+  end
 end

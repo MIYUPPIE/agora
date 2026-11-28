@@ -182,7 +182,10 @@ defmodule AgoraWeb.UserLive.Login do
 
   defp magic_link_url(token, reset_intent?) do
     base = url(~p"/users/log-in/#{token}")
-    if reset_intent?, do: base <> "?" <> URI.encode_query(return_to: "/users/settings"), else: base
+
+    if reset_intent?,
+      do: base <> "?" <> URI.encode_query(return_to: "/users/settings"),
+      else: base
   end
 
   defp local_mail_adapter? do
